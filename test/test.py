@@ -9,6 +9,7 @@ from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 from cocotb.utils import get_sim_time
 
 CLK_NS = 40  # ~25 MHz pixel clock (the real chip runs at 25.175 MHz)
+LINE = 800   # clocks per screen line
 
 # Some tests peek at or poke internal signals, which only exist by name in
 # the RTL simulation, not in the gate-level one.
@@ -17,6 +18,7 @@ RTL_ONLY = os.environ.get("GATES") == "yes"
 # Gamepad button order, as the Gamepad PMOD sends them
 BUTTONS = ["b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r"]
 
+TITLE, PLAY, OVER = 0, 1, 2
 ORANGE = 0b11_10_00
 
 
@@ -58,6 +60,34 @@ async def send_gamepad(dut, pressed, base_ui=0):
     await ClockCycles(dut.clk, 4)
 
 
+async def next_frame(dut):
+    """Wait until just after the once-per-frame update."""
+    await RisingEdge(dut.vsync_n)
+
+
+async def start_game(dut, base_ui=0):
+    """Press and release START, and check the game began."""
+    await send_gamepad(dut, {"start"}, base_ui)
+    await next_frame(dut)
+    await send_gamepad(dut, set(), base_ui)
+    assert int(dut.user_project.state.value) == PLAY, "START should begin a game"
+
+
+def put_on_cat(dut):
+    """Grid coordinates (16 px squares) of a spot in the middle of the cat."""
+    game = dut.user_project
+    cx, cy = int(game.cat.x.value), int(game.cat.y.value)
+    return (cx + 24) // 16, (cy + 24) // 16
+
+
+async def tone_period_lines(dut):
+    """Measure one cycle of the square wave on the audio pin, in screen lines."""
+    await RisingEdge(dut.audio)
+    t0 = get_sim_time("ns")
+    await RisingEdge(dut.audio)
+    return clocks_since(t0) / LINE
+
+
 @cocotb.test()
 async def test_hsync_timing(dut):
     """Each line is 800 clocks long with a 96-clock HSYNC pulse."""
@@ -67,7 +97,7 @@ async def test_hsync_timing(dut):
     await RisingEdge(dut.hsync_n)
     assert clocks_since(t0) == 96, "HSYNC pulse should be 96 clocks"
     await FallingEdge(dut.hsync_n)
-    assert clocks_since(t0) == 800, "a line should be 800 clocks"
+    assert clocks_since(t0) == LINE, "a line should be 800 clocks"
 
 
 @cocotb.test()
@@ -77,9 +107,9 @@ async def test_vsync_timing(dut):
     await FallingEdge(dut.vsync_n)
     t0 = get_sim_time("ns")
     await RisingEdge(dut.vsync_n)
-    assert clocks_since(t0) == 2 * 800, "VSYNC pulse should be 2 lines"
+    assert clocks_since(t0) == 2 * LINE, "VSYNC pulse should be 2 lines"
     await FallingEdge(dut.vsync_n)
-    assert clocks_since(t0) == 525 * 800, "a frame should be 525 lines"
+    assert clocks_since(t0) == 525 * LINE, "a frame should be 525 lines"
 
 
 @cocotb.test()
@@ -94,14 +124,14 @@ async def test_black_during_blanking(dut):
 
 
 @cocotb.test()
-async def test_cat_is_drawn(dut):
-    """After the first frame the cat is at (102, 61); its fur starts out orange."""
+async def test_title_screen_cat(dut):
+    """On the title screen the cat starts at (288, 208) and drifts 2 right, 1 down per frame."""
     await start(dut)
     # Fur pixel: sprite row 4, column 7 (each sprite pixel is 4x4 screen pixels)
-    color = await pixel_at(dut, 102 + 7 * 4 + 1, 61 + 4 * 4 + 1)
+    color = await pixel_at(dut, 290 + 7 * 4 + 1, 209 + 4 * 4 + 1)
     assert color == ORANGE, f"expected orange fur, got {color:06b}"
     # Pupil: sprite row 6, column 4 is black
-    color = await pixel_at(dut, 104 + 4 * 4 + 1, 62 + 6 * 4 + 1)
+    color = await pixel_at(dut, 292 + 4 * 4 + 1, 210 + 6 * 4 + 1)
     assert color == 0, f"expected a black pupil, got {color:06b}"
 
 
@@ -115,56 +145,83 @@ async def test_audio_pin_setup(dut):
 
 
 @cocotb.test(skip=RTL_ONLY)
-async def test_gamepad_steering(dut):
-    """Holding LEFT on the gamepad turns the cat around."""
+async def test_steering(dut):
+    """While playing, holding LEFT moves the cat 4 pixels left per frame."""
     await start(dut)
-    cat = dut.user_project
-    assert cat.dir_x.value == 1, "cat should start out heading right"
+    await start_game(dut)
+    game = dut.user_project
     await send_gamepad(dut, {"left"})
-    await RisingEdge(dut.vsync_n)  # a frame tick happens just before VSYNC
-    assert cat.dir_x.value == 0, "LEFT should make the cat head left"
-    x = int(cat.spr_x.value)
-    await RisingEdge(dut.vsync_n)
-    assert int(cat.spr_x.value) == x - 2, "cat should now move left 2 px per frame"
+    await next_frame(dut)
+    x = int(game.cat.x.value)
+    await next_frame(dut)
+    assert int(game.cat.x.value) == x - 4, "cat should move left 4 px per frame"
+    await send_gamepad(dut, set())
+    await next_frame(dut)
+    x = int(game.cat.x.value)
+    await next_frame(dut)
+    assert int(game.cat.x.value) == x, "cat should stop when the D-pad is released"
 
 
 @cocotb.test(skip=RTL_ONLY)
-async def test_gamepad_b_changes_color(dut):
-    """Pressing B changes the cat from orange to yellow."""
+async def test_catch_fish(dut):
+    """Touching the fish scores a point, refills the timer and plays a happy tune."""
     await start(dut)
-    await send_gamepad(dut, {"b"})
-    await RisingEdge(dut.vsync_n)
-    await send_gamepad(dut, set())  # release
-    color = await pixel_at(dut, 104 + 7 * 4 + 1, 62 + 4 * 4 + 1)
-    assert color == 0b11_11_00, f"expected yellow fur, got {color:06b}"
+    await start_game(dut)
+    game = dut.user_project
+    gx, gy = put_on_cat(dut)
+    game.fish_gx.value = gx
+    game.fish_gy.value = gy
+    game.timer.value = 20
+    await next_frame(dut)   # the fish is drawn (and touched) during this frame
+    await next_frame(dut)   # ...and counted at the end of it
+    assert int(game.score.value) == 1, "catching a fish should score a point"
+    assert int(game.timer.value) == 63, "the timer should refill"
+    assert int(game.state.value) == PLAY
+    assert (await tone_period_lines(dut)) == 30, "first note of the happy tune (C6)"
 
 
 @cocotb.test(skip=RTL_ONLY)
-async def test_corner_jingle(dut):
-    """Hitting a corner plays the jingle, which starts on a C6 (~1047 Hz)."""
-    await start(dut, ui=0b1000)            # turbo
-    cat = dut.user_project
-    await ClockCycles(dut.clk, 1)
-    cat.spr_x.value = 571                  # one turbo step from the corner
-    cat.spr_y.value = 413
-    await RisingEdge(dut.audio)
-    t0 = get_sim_time("ns")
-    await RisingEdge(dut.audio)
-    period = clocks_since(t0)
-    assert period == 2 * (12022 + 1), f"unexpected tone period {period}"
-    assert int(cat.party.value) > 0, "the background should be partying"
+async def test_yarn_ends_game(dut):
+    """Touching the yarn is game over, with a sad tune."""
+    await start(dut)
+    await start_game(dut)
+    game = dut.user_project
+    cx, cy = int(game.cat.x.value), int(game.cat.y.value)
+    game.yarn.x.value = (cx + 24) // 4
+    game.yarn.y.value = (cy + 24) // 4
+    await next_frame(dut)
+    await next_frame(dut)
+    assert int(game.state.value) == OVER, "touching the yarn should end the game"
+    assert (await tone_period_lines(dut)) == 40, "first note of the sad tune (G5)"
+
+
+@cocotb.test(skip=RTL_ONLY)
+async def test_timer_runs_out(dut):
+    """If the timer reaches zero it's game over; START then begins a new game."""
+    await start(dut)
+    await start_game(dut)
+    game = dut.user_project
+    game.timer.value = 0
+    await next_frame(dut)
+    await next_frame(dut)
+    assert int(game.state.value) == OVER, "running out of time should end the game"
+    await start_game(dut)
+    assert int(game.score.value) == 0, "a new game starts from zero"
 
 
 @cocotb.test(skip=RTL_ONLY)
 async def test_mute(dut):
-    """With ui[7] set, the corner jingle stays silent."""
-    await start(dut, ui=0b1000_1000)       # turbo + mute
-    cat = dut.user_project
-    await ClockCycles(dut.clk, 1)
-    cat.spr_x.value = 571
-    cat.spr_y.value = 413
-    await RisingEdge(dut.vsync_n)
-    assert int(cat.snd_time.value) > 0, "a sound should be playing (silently)"
+    """With ui[7] set, catching a fish stays silent."""
+    mute = 0b1000_0000
+    await start(dut, ui=mute)
+    await start_game(dut, base_ui=mute)
+    game = dut.user_project
+    gx, gy = put_on_cat(dut)
+    game.fish_gx.value = gx
+    game.fish_gy.value = gy
+    await next_frame(dut)
+    await next_frame(dut)
+    assert int(game.snd_time.value) > 0, "a sound should be playing (silently)"
     for _ in range(50_000):
         await FallingEdge(dut.clk)
         assert dut.audio.value == 0

@@ -6,7 +6,7 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v hvsync_generator.v gamepad_pmod.v
+PROJECT_SOURCES = project.v hvsync_generator.v gamepad_pmod.v mover.v yarn.v
 
 ifneq ($(GATES),yes)
 
@@ -46,7 +46,7 @@ include $(shell cocotb-config --makefiles)/Makefile.sim
 
 # "Virtual monitor": render frames of VGA output to output/frame_ui<UI>.png/.gif
 # Pick the input switches and frame count with e.g. `make render UI=0x02 FRAMES=30`
-# Add ARGS=+corner to start the cat next to a corner (with UI=0x08 for turbo)
+# Add ARGS=+play to have a robot player start a game and chase the fish
 UI ?= 0x00
 FRAMES ?= 4
 PYTHON ?= python3

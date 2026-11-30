@@ -3,8 +3,8 @@
  *
  * Catch the fish, dodge the yarn! Steer the cat with a gamepad to catch
  * each fish before the timer bar runs out. Every fish adds to your score,
- * and the yarn gets faster as you go. A second ball of yarn joins at 5
- * fish. Touch the yarn or run out of time and it's game over.
+ * and the yarn gets faster as you go. Touch the yarn or run out of time
+ * and it's game over.
  *
  * With no game running, the cat bounces around the screen on its own.
  *
@@ -14,14 +14,12 @@
  *
  * Switches (ui_in):
  *   [0]   pause
- *   [3]   turbo (faster cat)
  *   [6:4] Gamepad PMOD (data, clock, latch)
  *   [7]   mute
  *
  * Gamepad:
  *   START  start a game / pause
  *   D-pad  move the cat
- *   A      run faster while held
  *
  * Copyright (c) 2026 Adam Childers
  * SPDX-License-Identifier: Apache-2.0
@@ -43,31 +41,29 @@ module tt_um_adamchilders_bouncy_cat (
   wire reset = ~rst_n;
 
   // ---------------------------------------------------------------------
-  // Gamepad. With no controller plugged in, every button reads as 0.
+  // Gamepad. The PMOD sends 12 buttons in this order:
+  //   B Y SELECT START UP DOWN LEFT RIGHT A X L R
+  // We only keep the 5 the game uses, which saves chip area. With no
+  // controller plugged in every bit reads 1; a real D-pad can't press LEFT
+  // and RIGHT together, so that's how we spot "no controller".
   // ---------------------------------------------------------------------
-  wire gp_b, gp_y, gp_select, gp_start, gp_up, gp_down, gp_left, gp_right;
-  wire gp_a, gp_x, gp_l, gp_r, gp_present;
+  wire [11:0] pad_bits;
 
-  gamepad_pmod_single gamepad (
+  gamepad_pmod_driver #(.BIT_WIDTH(12)) gamepad (
       .rst_n     (rst_n),
       .clk       (clk),
       .pmod_data (ui_in[6]),
       .pmod_clk  (ui_in[5]),
       .pmod_latch(ui_in[4]),
-      .b         (gp_b),
-      .y         (gp_y),
-      .select    (gp_select),
-      .start     (gp_start),
-      .up        (gp_up),
-      .down      (gp_down),
-      .left      (gp_left),
-      .right     (gp_right),
-      .a         (gp_a),
-      .x         (gp_x),
-      .l         (gp_l),
-      .r         (gp_r),
-      .is_present(gp_present)
+      .data_reg  (pad_bits)
   );
+
+  wire gp_present = !(pad_bits[5] && pad_bits[4]);
+  wire gp_start = gp_present && pad_bits[8];
+  wire gp_up    = gp_present && pad_bits[7];
+  wire gp_down  = gp_present && pad_bits[6];
+  wire gp_left  = gp_present && pad_bits[5];
+  wire gp_right = gp_present && pad_bits[4];
 
   // ---------------------------------------------------------------------
   // VGA timing
@@ -125,38 +121,38 @@ module tt_um_adamchilders_bouncy_cat (
   // Things that move: the cat and a ball of yarn
   // ---------------------------------------------------------------------
   wire       start_game = frame_tick && press_start && (state != PLAY);
-  wire       fast = ui_in[3] | gp_a;
 
-  wire [9:0] cat_x, cat_y;
-  wire       cat_wall_x, cat_wall_y;  // not used by the game
+  // Positions are in 4-pixel units (see mover.v)
+  wire [7:0] cat_x, yarn_x;
+  wire [6:0] cat_y, yarn_y;
 
-  mover #(.SIZE(64), .X0(10'd288), .Y0(10'd208)) cat (
-      .clk(clk), .reset(reset), .load(start_game), .tick(move),
+  // On the title screen the cat drifts: 4 px across every other frame and
+  // 4 px down every fourth frame. While playing it moves 4 px per frame.
+  mover #(.X_MAX(8'd144), .Y_MAX(7'd104), .X0(8'd72), .Y0(7'd52)) cat (
+      .clk(clk), .reset(reset), .load(start_game),
+      .step_x(move && (playing || frame[0])),
+      .step_y(move && (playing || frame[1:0] == 2'b00)),
       .auto(!playing),
       .left(gp_left), .right(gp_right), .up(gp_up), .down(gp_down),
-      .dx(playing ? (fast ? 3'd6 : 3'd4) : 3'd2),
-      .dy(playing ? (fast ? 3'd6 : 3'd4) : 3'd1),
-      .x(cat_x), .y(cat_y), .hit_x(cat_wall_x), .hit_y(cat_wall_y)
+      .x(cat_x), .y(cat_y)
   );
 
   // Yarn speed: moves 4 pixels on 1/2, 3/4 or all frames depending on level
   wire yarn_go = move && playing &&
                  (level[1] || (level[0] ? (frame[1:0] != 2'b00) : frame[0]));
-  wire       yarn_pix_raw;
-  wire [7:0] yarn_x;
-  wire [6:0] yarn_y;
 
-  yarn #(.X0(8'd4), .Y0(7'd10)) yarn (
+  mover #(.X_MAX(8'd156), .Y_MAX(7'd116), .X0(8'd4), .Y0(7'd10)) yarn_move (
       .clk(clk), .reset(reset), .load(start_game),
       .step_x(yarn_go), .step_y(yarn_go && (frame[1:0] != 2'b11)),  // a not-quite-diagonal angle
-      .hpos(hpos), .vpos(vpos), .pixel(yarn_pix_raw), .x(yarn_x), .y(yarn_y)
+      .auto(1'b1), .left(1'b0), .right(1'b0), .up(1'b0), .down(1'b0),
+      .x(yarn_x), .y(yarn_y)
   );
 
   // Where the next fish appears: mix together things that are always
   // changing (yarn position, cat position, frame count). A dedicated
   // random number generator would cost too much chip area.
   wire [5:0] rand_gx = {1'b0, yarn_x[4:0] ^ frame[4:0]} + 6'd3;                       // 3..34
-  wire [4:0] rand_gy = {1'b0, yarn_y[3:0] ^ cat_x[6:3]} + {2'b0, frame[2:0]} + 5'd2;  // 2..24
+  wire [4:0] rand_gy = {1'b0, yarn_y[3:0] ^ cat_x[4:1]} + {2'b0, frame[2:0]} + 5'd2;  // 2..24
 
   // ---------------------------------------------------------------------
   // Once-per-frame game logic
@@ -224,35 +220,38 @@ module tt_um_adamchilders_bouncy_cat (
 
   // Cat: 16x16 pixels, 2 bits each, drawn 4x bigger (64x64)
   //   0 = transparent, 1 = fur (palette color), 2 = white, 3 = black
-  wire [10:0] cat_rx = {1'b0, hpos} - {1'b0, cat_x};
-  wire [10:0] cat_ry = {1'b0, vpos} - {1'b0, cat_y};
-  wire        cat_box = (cat_rx[10:6] == 0) && (cat_ry[10:6] == 0);
-  wire [3:0]  cat_col = cat_rx[5:2];
-  wire [3:0]  cat_row = cat_ry[5:2];
+  wire [7:0] cat_rx = hpos[9:2] - cat_x;            // in 4-pixel units,
+  wire [7:0] cat_ry = vpos[9:2] - {1'b0, cat_y};     // which is exactly one cat pixel
+  wire       cat_box = (cat_rx[7:4] == 0) && (cat_ry[7:4] == 0);
+  wire [3:0] cat_col = cat_rx[3:0];
+  wire [3:0] cat_row = cat_ry[3:0];
 
-  reg [31:0] cat_bits;
+  // The cat is the same on both sides, so only the left half is stored and
+  // the right half is drawn as its mirror image. That halves this table.
+  reg [15:0] cat_half;
   always @(*) begin
     case (cat_row)
-      4'd0 : cat_bits = 32'h14000014;  // .BB..........BB.
-      4'd1 : cat_bits = 32'h15000054;  // .BBB........BBB.
-      4'd2 : cat_bits = 32'h19400164;  // .BLBB......BBLB.
-      4'd3 : cat_bits = 32'h19555564;  // .BLBBBBBBBBBBLB.
-      4'd4 : cat_bits = 32'h15555554;  // .BBBBBBBBBBBBBB.
-      4'd5 : cat_bits = 32'h16A55A94;  // .BBLLLBBBBLLLBB.
-      4'd6 : cat_bits = 32'h16E55B94;  // .BBLKLBBBBLKLBB.
-      4'd7 : cat_bits = 32'h16E55B94;  // .BBLKLBBBBLKLBB.
-      4'd8 : cat_bits = 32'h15555554;  // .BBBBBBBBBBBBBB.
-      4'd9 : cat_bits = 32'hA957D56A;  // LLLBBBBKKBBBBLLL
-      4'd10: cat_bits = 32'h155BE554;  // .BBBBBLKKLBBBBB.
-      4'd11: cat_bits = 32'hA96EB96A;  // LLLBBLKLLKLBBLLL
-      4'd12: cat_bits = 32'h155AA554;  // .BBBBBLLLLBBBBB.
-      4'd13: cat_bits = 32'h05555550;  // ..BBBBBBBBBBBB..
-      4'd14: cat_bits = 32'h01555540;  // ...BBBBBBBBBB...
-      4'd15: cat_bits = 32'h00555500;  // ....BBBBBBBB....
+      4'd0 : cat_half = 16'h1400;  // .BB.....
+      4'd1 : cat_half = 16'h1500;  // .BBB....
+      4'd2 : cat_half = 16'h1940;  // .BLBB...
+      4'd3 : cat_half = 16'h1955;  // .BLBBBBB
+      4'd4 : cat_half = 16'h1555;  // .BBBBBBB
+      4'd5 : cat_half = 16'h16A5;  // .BBLLLBB
+      4'd6 : cat_half = 16'h16E5;  // .BBLKLBB
+      4'd7 : cat_half = 16'h16E5;  // .BBLKLBB
+      4'd8 : cat_half = 16'h1555;  // .BBBBBBB
+      4'd9 : cat_half = 16'hA957;  // LLLBBBBK
+      4'd10: cat_half = 16'h155B;  // .BBBBBLK
+      4'd11: cat_half = 16'hA96E;  // LLLBBLKL
+      4'd12: cat_half = 16'h155A;  // .BBBBBLL
+      4'd13: cat_half = 16'h0555;  // ..BBBBBB
+      4'd14: cat_half = 16'h0155;  // ...BBBBB
+      4'd15: cat_half = 16'h0055;  // ....BBBB
     endcase
   end
+  wire [2:0] half_col = cat_col[3] ? ~cat_col[2:0] : cat_col[2:0];  // 8..15 -> 7..0
   // Column 0 is stored in the top two bits, so flip the column index
-  wire [1:0] cat_pix = cat_box ? cat_bits[{~cat_col, 1'b0} +: 2] : 2'd0;
+  wire [1:0] cat_pix = cat_box ? cat_half[{~half_col, 1'b0} +: 2] : 2'd0;
 
   // Fish: 8x8 pixels, 1 bit each, drawn 2x bigger (16x16).
   // It sits on a 16-pixel grid, so finding it needs no subtraction at all.
@@ -273,6 +272,8 @@ module tt_um_adamchilders_bouncy_cat (
   wire fish_pix = playing && fish_box && fish_bits[~hpos[3:1]];
 
   // Yarn pixels come from the yarn module
+  wire yarn_pix_raw;
+  yarn yarn_draw (.hpos(hpos), .vpos(vpos), .x(yarn_x), .y(yarn_y), .pixel(yarn_pix_raw));
   wire yarn_pix = (state != TITLE) && yarn_pix_raw;
 
   // ---------------------------------------------------------------------
@@ -347,18 +348,12 @@ module tt_um_adamchilders_bouncy_cat (
       pixel = bg;
   end
 
-  // Register the outputs so every pin changes cleanly on the clock edge.
-  // hsync/vsync are already registered inside hvsync_generator, so the
-  // color and sync signals stay lined up.
-  reg [5:0] rgb;
-  always @(posedge clk) begin
-    if (reset) rgb <= 0;
-    else rgb <= pixel;
-  end
-
-  wire [1:0] R = rgb[5:4];
-  wire [1:0] G = rgb[3:2];
-  wire [1:0] B = rgb[1:0];
+  // The colors go straight to the pins. (hsync/vsync come out of a register
+  // in hvsync_generator, so the picture sits 1 pixel left of perfect, which
+  // no monitor will notice. Skipping a color register saves chip area.)
+  wire [1:0] R = pixel[5:4];
+  wire [1:0] G = pixel[3:2];
+  wire [1:0] B = pixel[1:0];
 
   // Tiny VGA PMOD pinout. 640x480 uses negative sync pulses, hence the ~.
   assign uo_out = {~hsync, B[0], G[0], R[0], ~vsync, B[1], G[1], R[1]};
@@ -411,7 +406,6 @@ module tt_um_adamchilders_bouncy_cat (
   assign uio_oe  = 8'b1000_0000;  // only uio[7] is an output
 
   // List all unused inputs to prevent warnings
-  wire _unused = &{ena, ui_in[2:1], uio_in, gp_b, gp_y, gp_select, gp_x, gp_l, gp_r,
-                   gp_present, cat_wall_x, cat_wall_y, 1'b0};
+  wire _unused = &{ena, ui_in[3:1], uio_in, pad_bits[11:9], pad_bits[3:0], 1'b0};
 
 endmodule

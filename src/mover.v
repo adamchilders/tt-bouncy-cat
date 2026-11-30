@@ -1,12 +1,17 @@
 /*
- * Moves one square object around the 640x480 screen, once per frame.
+ * Moves one object around the screen in steps of 4 pixels.
  *
- * - In "auto" mode it keeps moving and bounces off the walls
- *   (like the yarn balls, or the cat on the title screen).
+ * Positions are counted in 4-pixel units (x = 1 means 4 pixels from the
+ * left), so each step just adds or subtracts 1. That needs far less chip
+ * area than pixel-exact movement. How fast something moves is set by how
+ * often `step_x` / `step_y` are pulsed.
+ *
+ * - In "auto" mode it keeps going and bounces off the walls
+ *   (the yarn, and the cat on the title screen).
  * - Otherwise it only moves while a direction is held, and stops at walls
  *   (the cat when you're playing).
  *
- * The same module is used several times in project.v: write once, reuse!
+ * The same module is used twice in project.v: write once, reuse!
  *
  * Copyright (c) 2026 Adam Childers
  * SPDX-License-Identifier: Apache-2.0
@@ -15,49 +20,35 @@
 `default_nettype none
 
 module mover #(
-    parameter       SIZE = 64,      // object width/height in pixels
-    parameter [9:0] X0   = 10'd0,   // starting position...
-    parameter [9:0] Y0   = 10'd0,
-    parameter       DIR_X0 = 1'b1,  // ...and direction (1 = right / down)
+    parameter [7:0] X_MAX  = 8'd144,  // furthest right/down, in 4-pixel units
+    parameter [6:0] Y_MAX  = 7'd104,  //   (screen size minus object size) / 4
+    parameter [7:0] X0     = 8'd0,    // starting position
+    parameter [6:0] Y0     = 7'd0,
+    parameter       DIR_X0 = 1'b1,    // starting direction (1 = right / down)
     parameter       DIR_Y0 = 1'b1
 ) (
     input  wire       clk,
     input  wire       reset,
     input  wire       load,     // jump back to the starting position
-    input  wire       tick,     // move one step (once per frame)
+    input  wire       step_x,   // time to take a step sideways
+    input  wire       step_y,   // time to take a step up/down
     input  wire       auto,     // 1 = bounce around by itself
     input  wire       left, right, up, down,  // used when auto = 0
-    input  wire [2:0] dx, dy,   // speed in pixels per step
-    output reg  [9:0] x, y,     // top-left corner
-    output wire       hit_x,    // hit a side wall this step
-    output wire       hit_y     // hit the top or bottom this step
+    output reg  [7:0] x,
+    output reg  [6:0] y
 );
-
-  localparam [9:0] X_MAX = 640 - SIZE;
-  localparam [9:0] Y_MAX = 480 - SIZE;
 
   reg dir_x, dir_y;
 
-  // Which way we're going this step, and whether we move at all
-  wire go_x  = auto ? dir_x : (left ? 1'b0 : right ? 1'b1 : dir_x);
-  wire go_y  = auto ? dir_y : (up   ? 1'b0 : down  ? 1'b1 : dir_y);
-  wire move_x = auto | left | right;
-  wire move_y = auto | up | down;
+  // Which way we're going, and whether we move at all
+  wire go_x   = auto ? dir_x : (left ? 1'b0 : right ? 1'b1 : dir_x);
+  wire go_y   = auto ? dir_y : (up   ? 1'b0 : down  ? 1'b1 : dir_y);
+  wire move_x = step_x && (auto || left || right);
+  wire move_y = step_y && (auto || up || down);
 
-  // Add the step going right/down, or subtract it (add its negative)
-  // going left/up. One 11-bit adder per axis; the extra top bit tells us
-  // if we went past 0 (it turns negative).
-  wire [10:0] step_x = go_x ? {8'b0, dx} : -{8'b0, dx};
-  wire [10:0] step_y = go_y ? {8'b0, dy} : -{8'b0, dy};
-  wire [10:0] sum_x  = {1'b0, x} + step_x;
-  wire [10:0] sum_y  = {1'b0, y} + step_y;
-
-  // Would this step reach a wall? Then stop exactly at the wall.
-  assign hit_x = move_x && (sum_x[10] || sum_x == 0 || sum_x >= {1'b0, X_MAX});
-  assign hit_y = move_y && (sum_y[10] || sum_y == 0 || sum_y >= {1'b0, Y_MAX});
-
-  wire [9:0] next_x = hit_x ? (go_x ? X_MAX : 10'd0) : sum_x[9:0];
-  wire [9:0] next_y = hit_y ? (go_y ? Y_MAX : 10'd0) : sum_y[9:0];
+  // Already touching the wall we're heading for?
+  wire at_wall_x = go_x ? (x == X_MAX) : (x == 0);
+  wire at_wall_y = go_y ? (y == Y_MAX) : (y == 0);
 
   always @(posedge clk) begin
     if (reset || load) begin
@@ -65,11 +56,15 @@ module mover #(
       y     <= Y0;
       dir_x <= DIR_X0;
       dir_y <= DIR_Y0;
-    end else if (tick) begin
-      if (move_x) x <= next_x;
-      if (move_y) y <= next_y;
-      dir_x <= hit_x ? ~go_x : go_x;  // bounce
-      dir_y <= hit_y ? ~go_y : go_y;
+    end else begin
+      if (move_x) begin
+        if (!at_wall_x) x <= x + (go_x ? 8'd1 : 8'hFF);  // +1 or -1
+        dir_x <= (at_wall_x && auto) ? ~go_x : go_x;     // bounce
+      end
+      if (move_y) begin
+        if (!at_wall_y) y <= y + (go_y ? 7'd1 : 7'h7F);
+        dir_y <= (at_wall_y && auto) ? ~go_y : go_y;
+      end
     end
   end
 

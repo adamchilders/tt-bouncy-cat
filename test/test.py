@@ -73,10 +73,15 @@ async def start_game(dut, base_ui=0):
     assert int(dut.user_project.state.value) == PLAY, "START should begin a game"
 
 
+def cat_pixels(dut):
+    """Top-left corner of the cat in pixels (positions are kept in 4-pixel units)."""
+    game = dut.user_project
+    return int(game.cat.x.value) * 4, int(game.cat.y.value) * 4
+
+
 def put_on_cat(dut):
     """Grid coordinates (16 px squares) of a spot in the middle of the cat."""
-    game = dut.user_project
-    cx, cy = int(game.cat.x.value), int(game.cat.y.value)
+    cx, cy = cat_pixels(dut)
     return (cx + 24) // 16, (cy + 24) // 16
 
 
@@ -125,14 +130,27 @@ async def test_black_during_blanking(dut):
 
 @cocotb.test()
 async def test_title_screen_cat(dut):
-    """On the title screen the cat starts at (288, 208) and drifts 2 right, 1 down per frame."""
-    await start(dut)
+    """The cat starts at (288, 208). (The pause switch keeps it still for the test.)"""
+    await start(dut, ui=0b1)
     # Fur pixel: sprite row 4, column 7 (each sprite pixel is 4x4 screen pixels)
-    color = await pixel_at(dut, 290 + 7 * 4 + 1, 209 + 4 * 4 + 1)
+    color = await pixel_at(dut, 288 + 7 * 4 + 2, 208 + 4 * 4 + 2)
     assert color == ORANGE, f"expected orange fur, got {color:06b}"
-    # Pupil: sprite row 6, column 4 is black
-    color = await pixel_at(dut, 292 + 4 * 4 + 1, 210 + 6 * 4 + 1)
+    # Pupil: sprite row 6, column 4 is black; mirrored, column 11 too
+    color = await pixel_at(dut, 288 + 4 * 4 + 2, 208 + 6 * 4 + 2)
     assert color == 0, f"expected a black pupil, got {color:06b}"
+    color = await pixel_at(dut, 288 + 11 * 4 + 2, 208 + 6 * 4 + 2)
+    assert color == 0, f"expected the mirrored pupil, got {color:06b}"
+
+
+@cocotb.test()
+async def test_title_screen_drift(dut):
+    """On the title screen the cat drifts around by itself."""
+    await start(dut)
+    for _ in range(4):
+        await next_frame(dut)
+    if not RTL_ONLY:
+        x, y = cat_pixels(dut)
+        assert x > 288 and y > 208, "cat should drift right and down"
 
 
 @cocotb.test()
@@ -146,7 +164,7 @@ async def test_audio_pin_setup(dut):
 
 @cocotb.test(skip=RTL_ONLY)
 async def test_steering(dut):
-    """While playing, holding LEFT moves the cat 4 pixels left per frame."""
+    """While playing, holding LEFT moves the cat 4 pixels (1 unit) left per frame."""
     await start(dut)
     await start_game(dut)
     game = dut.user_project
@@ -154,7 +172,7 @@ async def test_steering(dut):
     await next_frame(dut)
     x = int(game.cat.x.value)
     await next_frame(dut)
-    assert int(game.cat.x.value) == x - 4, "cat should move left 4 px per frame"
+    assert int(game.cat.x.value) == x - 1, "cat should move left 4 px per frame"
     await send_gamepad(dut, set())
     await next_frame(dut)
     x = int(game.cat.x.value)
@@ -186,9 +204,9 @@ async def test_yarn_ends_game(dut):
     await start(dut)
     await start_game(dut)
     game = dut.user_project
-    cx, cy = int(game.cat.x.value), int(game.cat.y.value)
-    game.yarn.x.value = (cx + 24) // 4
-    game.yarn.y.value = (cy + 24) // 4
+    cx, cy = cat_pixels(dut)
+    game.yarn_move.x.value = (cx + 24) // 4
+    game.yarn_move.y.value = (cy + 24) // 4
     await next_frame(dut)
     await next_frame(dut)
     assert int(game.state.value) == OVER, "touching the yarn should end the game"

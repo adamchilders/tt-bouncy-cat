@@ -30,7 +30,7 @@ pinout:
   ui[0]: "pause"
   ui[1]: ""
   ui[2]: ""
-  ui[3]: "turbo"
+  ui[3]: ""
   ui[4]: "gamepad latch"
   ui[5]: "gamepad clock"
   ui[6]: "gamepad data"

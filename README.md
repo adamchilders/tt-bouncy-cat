@@ -2,7 +2,7 @@
 
 # Bouncy Cat
 
-A pixel-art cat bounces around a VGA screen with sound effects. Steer it with a gamepad.
+A little VGA game for Tiny Tapeout: steer a cat with a gamepad to catch the fish, and don't touch the yarn!
 
 - [Read the documentation for project](docs/info.md)
 
@@ -15,12 +15,13 @@ pip install -r test/requirements.txt pillow
 cd test
 make                          # run the automated tests
 make render                   # draw 4 frames to output/frame_ui0x00.png/.gif
-make render UI=0x0c FRAMES=60 # same, with the switches set (here: checkers + turbo)
-make render UI=8 FRAMES=45 ARGS=+corner  # watch (and hear, in the .wav) a corner hit
+make render UI=0x01 FRAMES=10 # same, with the switches set (here: paused)
+make render FRAMES=240 ARGS=+play  # a robot plays the game (sound in the .wav)
 ```
 
-The design lives in `src/project.v` (the demo), `src/hvsync_generator.v`
-(VGA timing) and `src/gamepad_pmod.v` (gamepad reader).
+The design lives in `src/project.v` (the game), `src/hvsync_generator.v`
+(VGA timing), `src/mover.v` (movement), `src/yarn.v` (yarn drawing) and
+`src/gamepad_pmod.v` (gamepad reader).
 
 ## What is Tiny Tapeout?
 
